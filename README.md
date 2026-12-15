@@ -63,6 +63,6 @@ cargo build --release --locked
 
 ## Releases
 
-Release Please erstellt auf `main` aus Conventional Commits wie `feat:` und `fix:` einen Release-PR. Dort werden `CHANGELOG.md` und die Paketversion aktualisiert. Beim Merge des Release-PRs erstellt der Workflow den Tag und das GitHub-Release. Ein Windows-Job baut den getaggten Stand mit sccache und hängt `AutoClicker-NG-windows-x86_64.zip` an. Das ZIP enthält `autoclicker-ng.exe` und `LICENSE`.
+Release Please erstellt auf `main` aus Conventional Commits wie `feat:` und `fix:` einen Release-PR. Dort werden `CHANGELOG.md` und die Paketversion aktualisiert. Beim Merge des Release-PRs erstellt der Workflow den Tag und das GitHub-Release. Ein Windows-Job baut den getaggten Stand mit sccache und hängt `AutoClicker-NG-windows-x86_64.exe` und `AutoClicker-NG-windows-x86_64.zip` an. Das ZIP enthält dieselbe EXE und `LICENSE`.
 
 Lizenz: [AGPL-3.0-or-later](LICENSE).

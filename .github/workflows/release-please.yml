@@ -40,35 +40,38 @@ jobs:
       group: windows-release-${{ inputs.tag || needs.release-please.outputs.tag }}
     env:
       RELEASE_TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
-      ASSET_NAME: AutoClicker-NG-windows-x86_64.zip
+      ZIP_NAME: AutoClicker-NG-windows-x86_64.zip
+      EXE_NAME: AutoClicker-NG-windows-x86_64.exe
       RUST_TARGET: x86_64-pc-windows-msvc
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
     steps:
-      - name: Check release asset
-        id: asset
+      - name: Check release assets
+        id: assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $release = gh release view "$env:RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" --json assets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $assets = ($release | ConvertFrom-Json).assets
-          $exists = $assets.name -contains $env:ASSET_NAME
-          "exists=$($exists.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          $zipExists = $assets.name -contains $env:ZIP_NAME
+          $exeExists = $assets.name -contains $env:EXE_NAME
+          "zip_exists=$($zipExists.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "exe_exists=$($exeExists.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - name: Check out release tag
-        if: steps.asset.outputs.exists == 'false'
+        if: steps.assets.outputs.zip_exists == 'false'
         uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
       - name: Set up sccache
-        if: steps.asset.outputs.exists == 'false'
+        if: steps.assets.outputs.zip_exists == 'false' && steps.assets.outputs.exe_exists == 'false'
         uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Build and test Windows release
-        if: steps.asset.outputs.exists == 'false'
+        if: steps.assets.outputs.zip_exists == 'false' && steps.assets.outputs.exe_exists == 'false'
         run: |
           rustup toolchain install stable --profile minimal --target "$env:RUST_TARGET"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -76,11 +79,38 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable build --release --locked --target "$env:RUST_TARGET"
 
-      - name: Upload Windows release
-        if: steps.asset.outputs.exists == 'false'
+      - name: Upload missing Windows assets
+        if: steps.assets.outputs.zip_exists == 'false' || steps.assets.outputs.exe_exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
+          ZIP_EXISTS: ${{ steps.assets.outputs.zip_exists }}
+          EXE_EXISTS: ${{ steps.assets.outputs.exe_exists }}
         run: |
-          $exe = "target/$env:RUST_TARGET/release/autoclicker-ng.exe"
-          Compress-Archive -Path $exe, LICENSE -DestinationPath "$env:ASSET_NAME"
-          gh release upload "$env:RELEASE_TAG" "$env:ASSET_NAME" --repo "$env:GITHUB_REPOSITORY"
+          $staging = Join-Path $env:RUNNER_TEMP 'windows-release'
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          $exe = Join-Path $staging 'autoclicker-ng.exe'
+          $zip = Join-Path $staging $env:ZIP_NAME
+          $standalone = Join-Path $staging $env:EXE_NAME
+
+          if ($env:ZIP_EXISTS -eq 'true') {
+            # Publish the same executable that is already inside the release ZIP.
+            gh release download "$env:RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" --pattern "$env:ZIP_NAME" --output "$zip"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Expand-Archive -LiteralPath $zip -DestinationPath $staging
+          } elseif ($env:EXE_EXISTS -eq 'true') {
+            gh release download "$env:RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" --pattern "$env:EXE_NAME" --output "$exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Copy-Item -LiteralPath "target/$env:RUST_TARGET/release/autoclicker-ng.exe" -Destination $exe
+          }
+
+          if ($env:ZIP_EXISTS -eq 'false') {
+            Compress-Archive -Path $exe, LICENSE -DestinationPath $zip
+            gh release upload "$env:RELEASE_TAG" "$zip" --repo "$env:GITHUB_REPOSITORY"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          if ($env:EXE_EXISTS -eq 'false') {
+            Copy-Item -LiteralPath $exe -Destination $standalone
+            gh release upload "$env:RELEASE_TAG" "$standalone" --repo "$env:GITHUB_REPOSITORY"
+          }
