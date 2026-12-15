@@ -5,16 +5,82 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to build, for example v0.1.0
+        type: string
+        required: false
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   release-please:
+    if: github.event_name == 'push' || inputs.tag == ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@v4
+        id: release
         with:
           release-type: rust
+
+  windows-release:
+    needs: release-please
+    if: ${{ !cancelled() && (needs.release-please.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: windows-release-${{ inputs.tag || needs.release-please.outputs.tag }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
+      ASSET_NAME: AutoClicker-NG-windows-x86_64.zip
+      RUST_TARGET: x86_64-pc-windows-msvc
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - name: Check release asset
+        id: asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh release view "$env:RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" --json assets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $assets = ($release | ConvertFrom-Json).assets
+          $exists = $assets.name -contains $env:ASSET_NAME
+          "exists=$($exists.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Check out release tag
+        if: steps.asset.outputs.exists == 'false'
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Set up sccache
+        if: steps.asset.outputs.exists == 'false'
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Build and test Windows release
+        if: steps.asset.outputs.exists == 'false'
+        run: |
+          rustup toolchain install stable --profile minimal --target "$env:RUST_TARGET"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked --target "$env:RUST_TARGET"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --release --locked --target "$env:RUST_TARGET"
+
+      - name: Upload Windows release
+        if: steps.asset.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = "target/$env:RUST_TARGET/release/autoclicker-ng.exe"
+          Compress-Archive -Path $exe, LICENSE -DestinationPath "$env:ASSET_NAME"
+          gh release upload "$env:RELEASE_TAG" "$env:ASSET_NAME" --repo "$env:GITHUB_REPOSITORY"
