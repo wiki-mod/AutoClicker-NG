@@ -190,7 +190,39 @@ const MOUSE_NAMES: &[(MouseAction, u32, u32, Text)] = &[
 ];
 
 pub(super) fn format_script(actions: &[Action], language: usize) -> String {
-    let mut text = format!("{}\n", HEADER[language]);
+    align_actions(&unaligned_script(actions, language, true))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ScriptColumns {
+    command: usize,
+    target: usize,
+    delay: usize,
+}
+
+pub(crate) fn format_recording_update(
+    actions: &[Action],
+    displayed: usize,
+    columns: &mut ScriptColumns,
+    language: usize,
+) -> (String, bool) {
+    let previous_columns = *columns;
+    let new_rows = unaligned_script(&actions[displayed..], language, displayed == 0);
+    let aligned = align_with_columns(&new_rows, columns);
+    if displayed != 0 && *columns != previous_columns {
+        // Earlier rows only need redrawing when a later row widens a column.
+        (format_script(actions, language), true)
+    } else {
+        (aligned, displayed == 0)
+    }
+}
+
+fn unaligned_script(actions: &[Action], language: usize, include_header: bool) -> String {
+    let mut text = String::new();
+    if include_header {
+        text.push_str(HEADER[language]);
+        text.push('\n');
+    }
     for &action in actions {
         text.push_str(&format_action(
             action.input,
@@ -199,7 +231,7 @@ pub(super) fn format_script(actions: &[Action], language: usize) -> String {
         ));
         text.push('\n');
     }
-    align_actions(&text)
+    text
 }
 
 fn format_action(input: Input, language: usize, delay: Delay) -> String {
@@ -485,9 +517,10 @@ fn append_inline_comment(text: &mut String, comment: &str) {
 }
 
 fn align_actions(text: &str) -> String {
-    let mut command_width = 0;
-    let mut target_width = 0;
-    let mut delay_width = 0;
+    align_with_columns(text, &mut ScriptColumns::default())
+}
+
+fn align_with_columns(text: &str, widths: &mut ScriptColumns) -> String {
     let rows: Vec<_> = text
         .split_inclusive('\n')
         .map(|row| {
@@ -500,10 +533,11 @@ fn align_actions(text: &str) -> String {
                 Some((command.trim(), target.trim(), delay))
             });
             if let Some((command, target, delay)) = columns {
-                command_width = command_width.max(command.chars().count());
-                target_width = target_width.max(target.chars().count());
-                delay_width =
-                    delay_width.max(delay.amount.checked_ilog10().unwrap_or(0) as usize + 1);
+                widths.command = widths.command.max(command.chars().count());
+                widths.target = widths.target.max(target.chars().count());
+                widths.delay = widths
+                    .delay
+                    .max(delay.amount.checked_ilog10().unwrap_or(0) as usize + 1);
             }
             (row, comment, &row[body.len()..], columns)
         })
@@ -511,8 +545,9 @@ fn align_actions(text: &str) -> String {
     let mut aligned = String::with_capacity(text.len());
     for (row, comment, line_ending, columns) in rows {
         if let Some((command, target, delay)) = columns {
-            let command_gap = command_width - command.chars().count() + 2;
-            let target_gap = target_width - target.chars().count() + 2;
+            let command_gap = widths.command - command.chars().count() + 2;
+            let target_gap = widths.target - target.chars().count() + 2;
+            let delay_width = widths.delay;
             let _ = write!(
                 aligned,
                 "{command},{:command_gap$}{target},{:target_gap$}{:>delay_width$}",
@@ -616,6 +651,46 @@ mod tests {
                 .collect();
             assert_eq!(parsed, actions);
         }
+    }
+
+    #[test]
+    fn recording_updates_append_rows_and_realign_when_a_column_widens() {
+        let actions = [
+            Action {
+                delay: 0,
+                input: Input::Key {
+                    code: 87,
+                    extended: false,
+                    pressed: true,
+                },
+            },
+            Action {
+                delay: 5,
+                input: Input::Key {
+                    code: 87,
+                    extended: false,
+                    pressed: false,
+                },
+            },
+            Action {
+                delay: 25,
+                input: Input::Mouse {
+                    x: 123,
+                    y: 456,
+                    action: MouseAction::Move,
+                },
+            },
+        ];
+        let mut columns = ScriptColumns::default();
+        let (first, replace) = format_recording_update(&actions[..1], 0, &mut columns, 0);
+        assert!(replace);
+        assert!(first.contains("keyd"));
+        let (next, replace) = format_recording_update(&actions[..2], 1, &mut columns, 0);
+        assert!(!replace);
+        assert_eq!(first + &next, format_script(&actions[..2], 0));
+        let (wider, replace) = format_recording_update(&actions, 2, &mut columns, 0);
+        assert!(replace);
+        assert_eq!(wider, format_script(&actions, 0));
     }
 
     #[test]

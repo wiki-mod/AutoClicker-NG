@@ -19,7 +19,12 @@ use windows_sys::Win32::{
     System::LibraryLoader::{GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     System::SystemServices::{SS_CENTERIMAGE, SS_ENDELLIPSIS},
     UI::{
-        Controls::{Dialogs::*, EM_SETLIMITTEXT, EM_SETMARGINS, EM_SETREADONLY, EM_SETSEL},
+        Controls::{
+            Dialogs::*, EM_REPLACESEL, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETMARGINS,
+            EM_SETREADONLY, EM_SETSEL, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+            NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_INSERTITEMW, TCM_SETCURSEL, TCM_SETITEMW,
+            TCN_SELCHANGE,
+        },
         HiDpi::*,
         Input::KeyboardAndMouse::*,
         WindowsAndMessaging::*,
@@ -30,8 +35,13 @@ use windows_sys::Win32::{
 mod macro_settings;
 use crate::actions::{Action, HeldInput, Input, MAX_ACTIONS, MouseAction, MouseButton, Text};
 use crate::duration_text::Delay;
+use crate::interval_clicker;
 use crate::playback::{AfterAction, Playback};
-use crate::script_text::{format_script, parse_script, replace_delay, upgrade_legacy_text};
+use crate::script_text::{
+    ScriptColumns, format_recording_update, format_script, parse_script, replace_delay,
+    upgrade_legacy_text,
+};
+use crate::window_layout::{children, minimum_client_size};
 use crate::windows_input;
 use macro_settings::{
     AUTO_RUN_BASE, Binding, HOTKEY_COMMANDS, Hotkey, HotkeySettings, MACRO_HOTKEY_BASE, Options,
@@ -44,7 +54,6 @@ const OPEN: usize = 4;
 const SAVE: usize = 5;
 const CLEAR: usize = 6;
 const OPTIONS: usize = 7;
-const INTERVAL_CLICKS: usize = 8;
 const SHORTCUTS: usize = 9;
 const CHANGE_DELAY: usize = 10;
 const EDITOR: usize = 11;
@@ -58,17 +67,21 @@ const LOOP_OFF: usize = 18;
 const CLICK_LEFT: usize = 19;
 const CLICK_RIGHT: usize = 20;
 const CLICK_DOUBLE: usize = 21;
+const ENDLESS: usize = 22;
+const TABS: usize = 23;
 
 const MARGIN: i32 = 12;
 const CONTROLS_WIDTH: i32 = 112;
 const EDITOR_LEFT: i32 = MARGIN + CONTROLS_WIDTH + 8;
 const EDITOR_WIDTH: i32 = 258;
-const CLIENT_WIDTH: i32 = EDITOR_LEFT + EDITOR_WIDTH + MARGIN;
-const CLIENT_HEIGHT: i32 = 414;
+const TAB_HEIGHT: i32 = 30;
+const CLIENT_WIDTH: i32 = interval_clicker::PANEL_WIDTH;
+const CONTENT_HEIGHT: i32 = 434;
+const CLIENT_HEIGHT: i32 = CONTENT_HEIGHT + TAB_HEIGHT;
 const BUTTON_HEIGHT: i32 = 22;
 const FILE_BUTTON_WIDTH: i32 = 82;
 const FILE_BUTTON_GAP: i32 = 6;
-const FILE_ROW: i32 = 364;
+const FILE_ROW: i32 = 384;
 const MAX_SCRIPT_BYTES: usize = 32 * 1024 * 1024;
 const TIMER: usize = 1;
 
@@ -84,6 +97,8 @@ struct Recording {
     last: Option<Instant>,
     moves: bool,
     pressed_keys: [bool; 256],
+    displayed: usize,
+    columns: ScriptColumns,
 }
 
 impl Drop for Recording {
@@ -114,14 +129,26 @@ impl Drop for RunningPlayback {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Script = 0,
+    Clicker = 1,
+}
+
+const TAB_LABELS: [Text; 2] = [["Skript", "Script"], ["Autoklicker", "Auto Clicker"]];
+
 struct App {
     hwnd: HWND,
     sequence: HWND,
     status: HWND,
     loop_toggle: HWND,
+    endless: HWND,
     loops: HWND,
     delay: HWND,
     moves: HWND,
+    tab_control: HWND,
+    script_controls: Vec<HWND>,
+    clicker_page: HWND,
     labels: Vec<(HWND, Text)>,
     command_buttons: Vec<(usize, HWND)>,
     language: usize,
@@ -153,11 +180,11 @@ fn read_text(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..length as usize])
 }
 
-struct Layout(HWND, i32);
+struct Layout(HWND, i32, i32);
 
 impl Layout {
     fn control(&self, class: &str, title: &str, style: u32, id: usize, rect: [i32; 4]) -> HWND {
-        let [x, y, w, h] = rect.map(|n| n * self.1 / 96);
+        let [x, y, w, h] = [rect[0], rect[1] + self.2, rect[2], rect[3]].map(|n| n * self.1 / 96);
         unsafe {
             let hwnd = CreateWindowExW(
                 0,
@@ -186,10 +213,11 @@ impl Layout {
 
 impl App {
     fn new(hwnd: HWND) -> Self {
-        let ui = Layout(hwnd, unsafe { GetDpiForWindow(hwnd) }.max(96) as i32);
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
+        let ui = Layout(hwnd, dpi, TAB_HEIGHT);
         let mut labels = Vec::new();
         let mut command_buttons = Vec::new();
-        let editor_rect = [EDITOR_LEFT, 14, EDITOR_WIDTH, 338];
+        let editor_rect = [EDITOR_LEFT, 14, EDITOR_WIDTH, 358];
         let editor_style = WS_TABSTOP
             | WS_BORDER
             | WS_VSCROLL
@@ -235,25 +263,20 @@ impl App {
         for (id, text, rect) in [
             (RECORD, ["Aufnehmen", "Record"], panel_button(14)),
             (PLAY, ["Abspielen", "Play"], panel_button(82)),
-            (STOP, ["Stopp", "Stop"], panel_button(147)),
-            (SHORTCUTS, ["Tastenkürzel", "Hot Keys"], panel_button(188)),
+            (STOP, ["Stopp", "Stop"], panel_button(167)),
+            (SHORTCUTS, ["Tastenkürzel", "Hot Keys"], panel_button(208)),
             (
                 AUTO_RUN,
                 ["Skriptkürzel", "Auto Run Keys"],
-                panel_button(216),
+                panel_button(236),
             ),
-            (OPTIONS, ["Optionen", "Options"], panel_button(244)),
+            (OPTIONS, ["Optionen", "Options"], panel_button(264)),
             (
                 CHANGE_DELAY,
                 ["Verzögerung ändern", "Change Delay"],
-                panel_button(330),
+                panel_button(350),
             ),
             (HELP, ["Hilfe", "Help"], panel_button(FILE_ROW)),
-            (
-                INTERVAL_CLICKS,
-                ["Intervallklicks…", "Interval clicks…"],
-                panel_button(272),
-            ),
             (OPEN, ["Öffnen…", "Open…"], file_button(0)),
             (SAVE, ["Speichern…", "Save…"], file_button(1)),
             (CLEAR, ["Leeren", "Clear"], file_button(2)),
@@ -285,20 +308,28 @@ impl App {
             0,
             [MARGIN + 56, 111, CONTROLS_WIDTH - 56, 22],
         );
+        let endless = ui.control(
+            "BUTTON",
+            "",
+            WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+            ENDLESS,
+            [MARGIN, 136, CONTROLS_WIDTH, 22],
+        );
+        labels.push((endless, ["Endlos", "Endless"]));
         let hotkeys = HotkeySettings::load();
         let delay = ui.control(
             "EDIT",
             &hotkeys.default_delay.to_string(),
             WS_TABSTOP | WS_BORDER | (ES_AUTOHSCROLL | ES_CENTER) as u32,
             0,
-            [MARGIN, 303, CONTROLS_WIDTH, 22],
+            [MARGIN, 323, CONTROLS_WIDTH, 22],
         );
         let status = ui.control(
             "STATIC",
             "",
             SS_CENTERIMAGE | SS_ENDELLIPSIS,
             0,
-            [MARGIN, 392, CLIENT_WIDTH - 2 * MARGIN, 17],
+            [MARGIN, 412, CLIENT_WIDTH - 2 * MARGIN, 17],
         );
         let registered_hotkeys: Vec<_> = hotkeys
             .keys
@@ -315,14 +346,43 @@ impl App {
             })
             .collect();
         all_registered &= registered_keys.len() == bindings.len();
+        let script_controls = children(hwnd).collect();
+        let tab_control = Layout(hwnd, dpi, 0).control(
+            "SysTabControl32",
+            "",
+            WS_TABSTOP | WS_CLIPSIBLINGS,
+            TABS,
+            [0, 0, CLIENT_WIDTH, TAB_HEIGHT],
+        );
+        for index in 0..TAB_LABELS.len() {
+            let mut item = TCITEMW {
+                mask: TCIF_TEXT,
+                pszText: null_mut(),
+                ..Default::default()
+            };
+            let mut text = wide(TAB_LABELS[index][0]);
+            item.pszText = text.as_mut_ptr();
+            unsafe {
+                SendMessageW(
+                    tab_control,
+                    TCM_INSERTITEMW,
+                    index,
+                    &item as *const TCITEMW as isize,
+                )
+            };
+        }
         let mut app = Self {
             hwnd,
             sequence,
             status,
             loop_toggle,
+            endless,
             loops,
             delay,
             moves,
+            tab_control,
+            script_controls,
+            clicker_page: null_mut(),
             labels,
             command_buttons,
             language: Options::load().language,
@@ -345,9 +405,124 @@ impl App {
         app
     }
 
+    fn select_tab(&mut self, tab: Tab) {
+        if tab == Tab::Clicker && self.clicker_page.is_null() {
+            self.clicker_page = interval_clicker::create_page(self.hwnd, self.language);
+            if self.clicker_page.is_null() {
+                unsafe { SendMessageW(self.tab_control, TCM_SETCURSEL, Tab::Script as usize, 0) };
+                self.state([
+                    "Autoklicker konnte nicht geöffnet werden.",
+                    "Could not open the auto clicker.",
+                ]);
+                return;
+            }
+        }
+        unsafe {
+            SendMessageW(self.tab_control, TCM_SETCURSEL, tab as usize, 0);
+            for &control in &self.script_controls {
+                ShowWindow(
+                    control,
+                    if tab == Tab::Script {
+                        SW_SHOWNA
+                    } else {
+                        SW_HIDE
+                    },
+                );
+            }
+            if !self.clicker_page.is_null() {
+                ShowWindow(
+                    self.clicker_page,
+                    if tab == Tab::Clicker {
+                        SW_SHOWNA
+                    } else {
+                        SW_HIDE
+                    },
+                );
+            }
+        }
+        self.resize();
+    }
+
+    fn resize(&self) {
+        unsafe {
+            let mut client = RECT::default();
+            if GetClientRect(self.hwnd, &mut client) == 0 || client.right == 0 || client.bottom == 0
+            {
+                return;
+            }
+            let dpi = GetDpiForWindow(self.hwnd).max(96) as i32;
+            let scale = |size| size * dpi / 96;
+            let width = client.right.max(scale(CLIENT_WIDTH));
+            let height = client.bottom.max(scale(CLIENT_HEIGHT));
+            let tabs = scale(TAB_HEIGHT);
+            let left = scale(EDITOR_LEFT);
+            let right = width - scale(MARGIN);
+            let editor_top = scale(TAB_HEIGHT + 14);
+            let file_row = height - scale(CONTENT_HEIGHT - FILE_ROW);
+            let gap = scale(FILE_BUTTON_GAP);
+            let file_width = (right - left - 2 * gap) / 3;
+            MoveWindow(self.tab_control, 0, 0, width, tabs, 1);
+            MoveWindow(
+                self.sequence,
+                left,
+                editor_top,
+                right - left,
+                file_row - scale(12) - editor_top,
+                1,
+            );
+            MoveWindow(
+                GetDlgItem(self.hwnd, HELP as i32),
+                scale(MARGIN),
+                file_row,
+                scale(CONTROLS_WIDTH),
+                scale(BUTTON_HEIGHT),
+                1,
+            );
+            for (index, id) in [OPEN, SAVE, CLEAR].into_iter().enumerate() {
+                let x = left + index as i32 * (file_width + gap);
+                let width = if id == CLEAR { right - x } else { file_width };
+                MoveWindow(
+                    GetDlgItem(self.hwnd, id as i32),
+                    x,
+                    file_row,
+                    width,
+                    scale(BUTTON_HEIGHT),
+                    1,
+                );
+            }
+            MoveWindow(
+                self.status,
+                scale(MARGIN),
+                height - scale(22),
+                width - scale(2 * MARGIN),
+                scale(17),
+                1,
+            );
+            if !self.clicker_page.is_null() {
+                MoveWindow(self.clicker_page, 0, tabs, width, height - tabs, 1);
+            }
+        }
+    }
+
     fn localize(&mut self) {
         for &(control, text) in &self.labels {
             label(control, text[self.language]);
+        }
+        for (index, text) in TAB_LABELS.into_iter().enumerate() {
+            let mut title = wide(text[self.language]);
+            let item = TCITEMW {
+                mask: TCIF_TEXT,
+                pszText: title.as_mut_ptr(),
+                ..Default::default()
+            };
+            unsafe {
+                SendMessageW(
+                    self.tab_control,
+                    TCM_SETITEMW,
+                    index,
+                    &item as *const TCITEMW as isize,
+                )
+            };
         }
         self.state(self.message);
     }
@@ -364,8 +539,10 @@ impl App {
         let idle = self.recording.is_none() && self.playback.is_none();
         let has_text = unsafe { GetWindowTextLengthW(self.sequence) } > 0;
         unsafe {
-            EnableWindow(self.loops, i32::from(idle && self.loop_enabled()));
-            EnableWindow(self.loop_toggle, i32::from(idle));
+            let finite = idle && !self.endless_enabled();
+            EnableWindow(self.loops, i32::from(finite && self.loop_enabled()));
+            EnableWindow(self.loop_toggle, i32::from(finite));
+            EnableWindow(self.endless, i32::from(idle));
             EnableWindow(self.moves, i32::from(idle));
             EnableWindow(self.delay, i32::from(idle));
         }
@@ -421,8 +598,13 @@ impl App {
             last: None,
             moves: unsafe { SendMessageW(self.moves, BM_GETCHECK, 0, 0) } == 1,
             pressed_keys: [false; 256],
+            displayed: 0,
+            columns: ScriptColumns::default(),
         };
-        if keyboard.is_null() || mouse.is_null() {
+        if keyboard.is_null()
+            || mouse.is_null()
+            || unsafe { SetTimer(self.hwnd, TIMER, 40, None) } == 0
+        {
             self.state([
                 "Aufnahme konnte nicht gestartet werden.",
                 "Could not start recording.",
@@ -452,6 +634,39 @@ impl App {
                 .min(u32::MAX as u128) as u32
         });
         self.script.push(Action { delay, input });
+    }
+
+    fn refresh_recording(&mut self) {
+        let Some(recording) = &mut self.recording else {
+            return;
+        };
+        if recording.displayed == self.script.len() {
+            return;
+        }
+        let (text, replace) = format_recording_update(
+            &self.script,
+            recording.displayed,
+            &mut recording.columns,
+            self.language,
+        );
+        recording.displayed = self.script.len();
+        if replace {
+            self.set_script_text(&text);
+        } else {
+            let text = wide(&text.replace('\n', "\r\n"));
+            unsafe {
+                SendMessageW(self.sequence, EM_SETREADONLY, 0, 0);
+                let end = GetWindowTextLengthW(self.sequence);
+                SendMessageW(self.sequence, EM_SETSEL, end as usize, end as isize);
+                SendMessageW(self.sequence, EM_REPLACESEL, 0, text.as_ptr() as isize);
+                SendMessageW(self.sequence, EM_SETREADONLY, 1, 0);
+            }
+        }
+        unsafe {
+            let end = GetWindowTextLengthW(self.sequence);
+            SendMessageW(self.sequence, EM_SETSEL, end as usize, end as isize);
+            SendMessageW(self.sequence, EM_SCROLLCARET, 0, 0);
+        }
     }
 
     fn stop(&mut self, text: Text) {
@@ -486,7 +701,9 @@ impl App {
             ]);
             return;
         };
-        let loops = if self.loop_enabled() {
+        let loops = if self.endless_enabled() {
+            None
+        } else if self.loop_enabled() {
             let Some(loops) = read_text(self.loops).trim().parse::<NonZeroU32>().ok() else {
                 self.state([
                     "Mindestens einen Durchlauf eingeben.",
@@ -494,9 +711,9 @@ impl App {
                 ]);
                 return;
             };
-            loops
+            Some(loops)
         } else {
-            NonZeroU32::MIN
+            Some(NonZeroU32::MIN)
         };
         let Some(timeline) = Playback::new(actions, loops, Instant::now()) else {
             return;
@@ -550,6 +767,10 @@ impl App {
         }
     }
 
+    fn endless_enabled(&self) -> bool {
+        unsafe { SendMessageW(self.endless, BM_GETCHECK, 0, 0) == 1 }
+    }
+
     fn loop_enabled(&self) -> bool {
         unsafe { SendMessageW(self.loop_toggle, BM_GETCHECK, 0, 0) == 1 }
     }
@@ -560,12 +781,43 @@ impl App {
             return;
         };
         let result = options.save(previous);
-        self.language = Options::load().language;
-        self.localize();
+        self.set_language(Options::load().language);
         if result.is_err() {
             self.state([
                 "Optionen konnten nicht vollständig gespeichert werden.",
                 "Could not save all options.",
+            ]);
+        }
+    }
+
+    fn set_language(&mut self, language: usize) {
+        if self.language != language {
+            self.language = language;
+            self.localize();
+            if let Some(recording) = &mut self.recording {
+                recording.displayed = 0;
+                recording.columns = ScriptColumns::default();
+                self.refresh_recording();
+            }
+        }
+        interval_clicker::set_language(language);
+    }
+
+    fn save_language(&mut self, language: usize) {
+        let previous = Options::load();
+        if (Options {
+            language,
+            ..previous
+        })
+        .save(previous)
+        .is_ok()
+        {
+            self.set_language(language);
+        } else {
+            self.set_language(previous.language);
+            self.state([
+                "Sprache konnte nicht gespeichert werden.",
+                "Could not save the language.",
             ]);
         }
     }
@@ -745,17 +997,6 @@ impl App {
         self.play();
     }
 
-    fn open_clicker(&mut self) {
-        let result = std::env::current_exe()
-            .and_then(|path| std::process::Command::new(path).arg("--clicker").spawn());
-        if result.is_err() {
-            self.state([
-                "Intervallklicks konnten nicht geöffnet werden.",
-                "Could not open interval clicks.",
-            ]);
-        }
-    }
-
     fn command(&mut self, id: usize) {
         if id == STOP && (self.recording.is_some() || self.playback.is_some()) {
             self.stop(["Gestoppt.", "Stopped."]);
@@ -772,8 +1013,12 @@ impl App {
             }
             LOOP_ON | LOOP_OFF => {
                 unsafe {
-                    SendMessageW(self.loop_toggle, BM_SETCHECK, usize::from(id == LOOP_ON), 0)
+                    SendMessageW(self.loop_toggle, BM_SETCHECK, usize::from(id == LOOP_ON), 0);
+                    if id == LOOP_OFF {
+                        SendMessageW(self.endless, BM_SETCHECK, 0, 0);
+                    }
                 };
+                self.update_controls();
                 return;
             }
             _ => {}
@@ -820,10 +1065,9 @@ impl App {
             OPEN => self.open(),
             SAVE => self.save(),
             SHORTCUTS => self.configure_hotkeys(),
-            LOOP => self.update_controls(),
+            LOOP | ENDLESS => self.update_controls(),
             AUTO_RUN => self.auto_run_settings(),
             OPTIONS => self.options(),
-            INTERVAL_CLICKS => self.open_clicker(),
             HELP => unsafe {
                 MessageBoxW(
                     self.hwnd,
@@ -1027,9 +1271,40 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 with_app(|app| app.command(id));
             }
         }
+        WM_GETMINMAXINFO => unsafe {
+            minimum_client_size(
+                hwnd,
+                &mut *(lp as *mut MINMAXINFO),
+                CLIENT_WIDTH,
+                CLIENT_HEIGHT,
+            );
+        },
+        WM_SIZE if wp != SIZE_MINIMIZED as usize => with_app(|app| app.resize()),
+        WM_NOTIFY if wp == TABS => {
+            let notification = unsafe { &*(lp as *const NMHDR) };
+            if notification.code == TCN_SELCHANGE {
+                with_app(|app| {
+                    let tab = if unsafe { SendMessageW(app.tab_control, TCM_GETCURSEL, 0, 0) }
+                        == Tab::Clicker as isize
+                    {
+                        Tab::Clicker
+                    } else {
+                        Tab::Script
+                    };
+                    app.select_tab(tab);
+                });
+            }
+        }
         WM_HOTKEY if wp >= MACRO_HOTKEY_BASE => with_app(|app| app.trigger_hotkey(wp)),
         WM_HOTKEY if wp >= AUTO_RUN_BASE => with_app(|app| app.auto_run(wp)),
-        WM_TIMER if wp == TIMER => with_app(App::tick),
+        interval_clicker::LANGUAGE_CHANGED if wp < 2 => with_app(|app| app.save_language(wp)),
+        WM_TIMER if wp == TIMER => with_app(|app| {
+            if app.recording.is_some() {
+                app.refresh_recording();
+            } else {
+                app.tick();
+            }
+        }),
         WM_APP => with_app(|app| {
             if app.recording.is_some() {
                 app.stop(["Aufnahmelimit erreicht.", "Recording limit reached."]);
@@ -1053,7 +1328,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
     0
 }
 
-pub fn run(script: Option<PathBuf>, play_on_open: bool) {
+pub fn run(script: Option<PathBuf>, play_on_open: bool, tab: Tab) {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         LoadLibraryExW(
@@ -1061,6 +1336,10 @@ pub fn run(script: Option<PathBuf>, play_on_open: bool) {
             null_mut(),
             LOAD_LIBRARY_SEARCH_SYSTEM32,
         );
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_TAB_CLASSES,
+        });
         let instance = GetModuleHandleW(null());
         let title = wide("AutoClicker NG");
         let class = WNDCLASSW {
@@ -1071,7 +1350,7 @@ pub fn run(script: Option<PathBuf>, play_on_open: bool) {
             hbrBackground: (COLOR_BTNFACE + 1) as _,
             ..core::mem::zeroed()
         };
-        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
         let dpi = GetDpiForSystem().max(96) as i32;
         let mut rect = RECT {
             right: CLIENT_WIDTH * dpi / 96,
@@ -1106,6 +1385,7 @@ pub fn run(script: Option<PathBuf>, play_on_open: bool) {
             );
             return;
         }
+        with_app(|app| app.select_tab(tab));
         ShowWindow(
             hwnd,
             if play_on_open {
@@ -1125,6 +1405,21 @@ pub fn run(script: Option<PathBuf>, play_on_open: bool) {
         }
         let mut message = MSG::default();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+            if message.message == WM_KEYDOWN
+                && message.wParam == VK_TAB as usize
+                && GetKeyState(VK_CONTROL as i32) < 0
+            {
+                with_app(|app| {
+                    let current = SendMessageW(app.tab_control, TCM_GETCURSEL, 0, 0);
+                    app.select_tab(if current == Tab::Script as isize {
+                        Tab::Clicker
+                    } else {
+                        Tab::Script
+                    });
+                    SetFocus(app.tab_control);
+                });
+                continue;
+            }
             if message.message == WM_KEYDOWN
                 && message.wParam == usize::from(b'A')
                 && GetKeyState(VK_CONTROL as i32) < 0

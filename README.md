@@ -8,9 +8,9 @@ Rust-Autoclicker mit deutscher und englischer Desktop-Oberfläche für Windows 1
 
 ## Makros aufnehmen und abspielen
 
-1. **Aufnehmen** oder **F8** drücken und bei Bedarf zum Zielfenster wechseln. Die Aufnahme erfasst Maustasten, Mausrad und Tastatureingaben. Mit **Mausbewegungen aufnehmen** werden auch Bewegungen ohne Klick erfasst.
-2. **F10** drücken, um die Aufnahme zu beenden und die Schritte im Makrofenster anzuzeigen.
-3. Für mehrere Durchläufe **Schleife** aktivieren und die Anzahl eingeben. Mit **Verzögerung ändern** kannst du die Wartezeit vor jeder Aktion auf denselben Wert in Millisekunden setzen.
+1. Im Tab **Skript** **Aufnehmen** oder **F8** drücken und bei Bedarf zum Zielfenster wechseln. Die Aktionen erscheinen während der Aufnahme im Editor. Die Aufnahme erfasst Maustasten, Mausrad und Tastatureingaben. Mit **Mausbewegungen aufnehmen** werden auch Bewegungen ohne Klick erfasst.
+2. **F10** drücken, um die Aufnahme zu beenden.
+3. Für mehrere Durchläufe **Schleife** aktivieren und die Anzahl eingeben. **Endlos** wiederholt das Skript bis zum Stopp. Mit **Verzögerung ändern** kannst du die Wartezeit vor jeder Aktion auf denselben Wert in Millisekunden setzen.
 4. Zum Abspielen das Zielfenster fokussieren und **F9** drücken. **F10** bricht die Wiedergabe ab.
 5. Mit **Speichern** und **Öffnen** lassen sich Makros als `.acng`-Dateien ablegen und wieder laden. Die Datei enthält die aufgezeichneten Tastencodes und Bildschirmkoordinaten.
 
@@ -42,10 +42,10 @@ Im Skript, im Feld **Verzögerung ändern** und beim **Klickintervall** gilt ein
 
 ## Intervallklicks
 
-**Intervallklicks…** im Hauptfenster öffnet direkt den Klickmodus.
+Der Tab **Autoklicker** enthält den Klickmodus. Ziehe am Fensterrand, um das Hauptfenster zu vergrößern. Im Tab **Skript** wächst der Editor mit.
 
 1. Klickintervall, Maustaste und Einfach- oder Doppelklick wählen.
-2. Die Anzahl der Wiederholungen eingeben. Bei einem Doppelklick zählt jedes Paar als eine Wiederholung. Mit `0` läuft der Autoclicker bis zum Stopp.
+2. Die Anzahl der Wiederholungen eingeben. Bei einem Doppelklick zählt jedes Paar als eine Wiederholung. Mit **Endlos** oder dem Wert `0` läuft der Autoclicker bis zum Stopp.
 3. Für eine feste Position den Zeiger über das Ziel bewegen und **F7** drücken oder die X- und Y-Koordinaten von Hand eingeben und **Feste Klickposition** aktivieren. Andernfalls klickt der Autoclicker jeweils an der aktuellen Mausposition.
 4. Die **globale Klicktaste** auswählen. Standardmäßig ist das **F6**. Im Modus **Halten** klickt die Taste sofort einmal und wiederholt den Klick im gewählten Intervall, solange sie gehalten wird. Im Modus **Umschalten** beginnt und endet die Klickfolge mit einem Tastendruck. Mit **Aus** bleibt die Bedienung über die Schaltflächen verfügbar.
 

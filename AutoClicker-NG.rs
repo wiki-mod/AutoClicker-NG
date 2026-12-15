@@ -22,6 +22,9 @@ mod linux_app;
 #[path = "win/macro_window.rs"]
 mod macro_window;
 #[cfg(windows)]
+#[path = "win/window_layout.rs"]
+mod window_layout;
+#[cfg(windows)]
 #[path = "win/input.rs"]
 mod windows_input;
 
@@ -29,14 +32,18 @@ mod windows_input;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     match args.next() {
-        Some(flag) if flag == "--clicker" => interval_clicker::run(),
+        Some(flag) if flag == "--clicker" => {
+            macro_window::run(None, false, macro_window::Tab::Clicker)
+        }
         Some(flag) if flag == "--run-script" => {
-            macro_window::run(args.next().map(Into::into), true)
+            macro_window::run(args.next().map(Into::into), true, macro_window::Tab::Script)
         }
-        Some(flag) if flag == "--open-script" => {
-            macro_window::run(args.next().map(Into::into), false)
-        }
-        _ => macro_window::run(None, false),
+        Some(flag) if flag == "--open-script" => macro_window::run(
+            args.next().map(Into::into),
+            false,
+            macro_window::Tab::Script,
+        ),
+        _ => macro_window::run(None, false, macro_window::Tab::Script),
     }
 }
 

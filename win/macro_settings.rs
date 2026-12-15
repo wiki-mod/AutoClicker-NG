@@ -683,7 +683,7 @@ fn center_dialog(hwnd: HWND, width: i32, height: i32) -> Layout {
             height,
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
-        Layout(hwnd, dpi)
+        Layout(hwnd, dpi, 0)
     }
 }
 

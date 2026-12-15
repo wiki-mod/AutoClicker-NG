@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use crate::duration_text::Delay;
+use crate::window_layout::{child_origin, children};
 use crate::windows_input::{click_inputs, send_clicks};
 use std::cell::RefCell;
 use std::mem::zeroed;
@@ -17,6 +18,10 @@ const STOP: usize = 2;
 const LANGUAGE: usize = 3;
 const CLICK_KEY: usize = 4;
 const CLICK_MODE: usize = 5;
+const ENDLESS: usize = 6;
+pub(crate) const PANEL_WIDTH: i32 = 466;
+pub(crate) const PANEL_HEIGHT: i32 = 407;
+pub(crate) const LANGUAGE_CHANGED: u32 = WM_APP + 1;
 
 type Translation = [&'static str; 2];
 const READY: Translation = ["Bereit", "Ready"];
@@ -39,6 +44,7 @@ struct App {
     button: HWND,
     kind: HWND,
     count: HWND,
+    endless: HWND,
     fixed: HWND,
     x: HWND,
     y: HWND,
@@ -51,7 +57,8 @@ struct App {
     hotkey: Option<(usize, VIRTUAL_KEY)>,
     language: usize,
     message: Translation,
-    captions: [(HWND, Translation); 9],
+    captions: [(HWND, Translation); 10],
+    controls: Vec<(HWND, POINT)>,
     run: Option<ClickRun>,
 }
 
@@ -162,7 +169,7 @@ impl Layout {
 }
 
 impl App {
-    fn new(parent: HWND) -> Self {
+    fn new(parent: HWND, language: usize) -> Self {
         let ui = Layout {
             parent,
             scale: unsafe { GetDpiForWindow(parent) }.max(96),
@@ -170,7 +177,15 @@ impl App {
         let interval_caption = ui.caption("", 20, 23, 194);
         let count_caption = ui.caption("", 226, 23, 230);
         let interval = ui.field("100", 20, 45, 190);
-        let count = ui.field("0", 226, 45, 220);
+        let count = ui.field("1", 226, 45, 120);
+        let endless = ui.control(
+            "BUTTON",
+            "",
+            WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+            ENDLESS,
+            [356, 45, 90, 25],
+        );
+        unsafe { SendMessageW(endless, BM_SETCHECK, 1, 0) };
         let button_caption = ui.caption("", 20, 89, 190);
         let kind_caption = ui.caption("", 226, 89, 220);
         let button = ui.combo(0, 20, 110, 190);
@@ -204,6 +219,7 @@ impl App {
             button,
             kind,
             count,
+            endless,
             fixed,
             x,
             y,
@@ -228,6 +244,7 @@ impl App {
                         "Repetitions (0 = unlimited)",
                     ],
                 ),
+                (endless, ["Endlos", "Endless"]),
                 (button_caption, ["Maustaste", "Mouse button"]),
                 (kind_caption, ["Klickart", "Click type"]),
                 (fixed, ["Feste Klickposition", "Fixed click position"]),
@@ -242,17 +259,21 @@ impl App {
                 (key_caption, ["Globale Klicktaste", "Global click key"]),
                 (mode_caption, ["Tastenmodus", "Key mode"]),
             ],
+            controls: children(parent)
+                .map(|child| (child, child_origin(parent, child)))
+                .collect(),
             run: None,
         };
-        app.change_language();
+        app.set_language(language);
+        app.update_controls();
         unsafe { SendMessageW(app.key_selector, CB_SETCURSEL, click_key_index(VK_F6), 0) };
         app.change_hotkey(parent);
         app
     }
 
-    fn change_language(&mut self) {
-        self.language =
-            usize::from(unsafe { SendMessageW(self.language_selector, CB_GETCURSEL, 0, 0) } == 1);
+    fn set_language(&mut self, language: usize) {
+        self.language = language;
+        unsafe { SendMessageW(self.language_selector, CB_SETCURSEL, language, 0) };
         for (hwnd, text) in self.captions {
             label(hwnd, text[self.language]);
         }
@@ -342,12 +363,16 @@ impl App {
                 "Intervall eingeben (10 bis 2.147.483.647 ms).",
                 "Enter an interval from 10 to 2,147,483,647 ms.",
             ])?;
-        let count = value(self.count).trim().parse::<u32>().map_err(|_| {
-            [
-                "Eine gültige Anzahl Wiederholungen eingeben.",
-                "Enter a valid number of repetitions.",
-            ]
-        })?;
+        let count = if self.endless_enabled() {
+            0
+        } else {
+            value(self.count).trim().parse::<u32>().map_err(|_| {
+                [
+                    "Eine gültige Anzahl Wiederholungen eingeben.",
+                    "Enter a valid number of repetitions.",
+                ]
+            })?
+        };
         let position = if unsafe { SendMessageW(self.fixed, BM_GETCHECK, 0, 0) } == 1 {
             let x = value(self.x).trim().parse().map_err(|_| {
                 [
@@ -433,6 +458,31 @@ impl App {
         }
     }
 
+    fn endless_enabled(&self) -> bool {
+        unsafe { SendMessageW(self.endless, BM_GETCHECK, 0, 0) == 1 }
+    }
+
+    fn center_controls(&self, hwnd: HWND) {
+        unsafe {
+            let mut client = RECT::default();
+            GetClientRect(hwnd, &mut client);
+            let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+            let x = (client.right - PANEL_WIDTH * dpi / 96).max(0) / 2;
+            let y = (client.bottom - PANEL_HEIGHT * dpi / 96).max(0) / 2;
+            for &(child, origin) in &self.controls {
+                SetWindowPos(
+                    child,
+                    null_mut(),
+                    origin.x + x,
+                    origin.y + y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
     fn update_controls(&self) {
         let idle = self.run.is_none();
         unsafe {
@@ -440,6 +490,8 @@ impl App {
             EnableWindow(self.stop, i32::from(!idle));
             EnableWindow(self.key_selector, i32::from(idle));
             EnableWindow(self.mode_selector, i32::from(idle));
+            EnableWindow(self.endless, i32::from(idle));
+            EnableWindow(self.count, i32::from(idle && !self.endless_enabled()));
         }
     }
 
@@ -515,7 +567,8 @@ fn set_combo_items<S: AsRef<str>>(hwnd: HWND, items: impl IntoIterator<Item = S>
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
-            let mut app = App::new(hwnd);
+            let create = unsafe { &*(lp as *const CREATESTRUCTW) };
+            let mut app = App::new(hwnd, create.lpCreateParams as usize);
             if unsafe { RegisterHotKey(hwnd, CAPTURE_HOTKEY as i32, MOD_NOREPEAT, VK_F7 as u32) }
                 == 0
             {
@@ -523,7 +576,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             APP.with_borrow_mut(|state| *state = Some(app));
         }
-        WM_COMMAND | WM_TIMER | WM_HOTKEY => {
+        WM_COMMAND | WM_TIMER | WM_HOTKEY | WM_SIZE => {
             // Updating a control can synchronously send a notification to its parent.
             APP.with(|state| {
                 let Ok(mut state) = state.try_borrow_mut() else {
@@ -534,9 +587,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     (WM_COMMAND, command)
                         if command & 0xffff == LANGUAGE
                             && (command >> 16) & 0xffff == CBN_SELCHANGE as usize =>
-                    {
-                        app.change_language();
-                    }
+                    unsafe {
+                        let selected = SendMessageW(app.language_selector, CB_GETCURSEL, 0, 0);
+                        PostMessageW(
+                            GetParent(hwnd),
+                            LANGUAGE_CHANGED,
+                            usize::from(selected == 1),
+                            0,
+                        );
+                    },
                     (WM_COMMAND, command)
                         if command & 0xffff == CLICK_KEY
                             && (command >> 16) & 0xffff == CBN_SELCHANGE as usize =>
@@ -545,6 +604,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                     (WM_COMMAND, START) => app.start(hwnd, Trigger::StartButton),
                     (WM_COMMAND, STOP) => app.stop(hwnd, STOPPED),
+                    (WM_COMMAND, ENDLESS) => app.update_controls(),
+                    (WM_SIZE, _) => app.center_controls(hwnd),
                     (WM_HOTKEY, CAPTURE_HOTKEY) => app.capture(),
                     (WM_HOTKEY, id) => {
                         let key = (lp >> 16) as VIRTUAL_KEY;
@@ -567,69 +628,50 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             UnregisterHotKey(hwnd, CLICK_HOTKEY as i32);
             UnregisterHotKey(hwnd, REPLACEMENT_CLICK_HOTKEY as i32);
             UnregisterHotKey(hwnd, CAPTURE_HOTKEY as i32);
-            PostQuitMessage(0);
+            APP.with_borrow_mut(|state| *state = None);
         },
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     0
 }
 
-pub fn run() {
+pub(crate) fn set_language(language: usize) {
+    APP.with_borrow_mut(|state| {
+        if let Some(app) = state {
+            app.set_language(language);
+        }
+    });
+}
+
+pub(crate) fn create_page(parent: HWND, language: usize) -> HWND {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         let instance = GetModuleHandleW(null());
-        let title = wide("AutoClicker NG");
+        let name = wide("AutoClickerNGIntervalPage");
         let class = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
-            lpszClassName: title.as_ptr(),
+            lpszClassName: name.as_ptr(),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: (COLOR_BTNFACE + 1) as _,
             ..zeroed()
         };
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let dpi = GetDpiForSystem().max(96) as i32;
-        let mut bounds = RECT {
-            right: 466 * dpi / 96,
-            bottom: 407 * dpi / 96,
-            ..Default::default()
-        };
-        AdjustWindowRectExForDpi(&mut bounds, style, 0, 0, dpi as u32);
-        let hwnd = if RegisterClassW(&class) == 0 {
-            null_mut()
-        } else {
-            CreateWindowExW(
-                0,
-                title.as_ptr(),
-                title.as_ptr(),
-                style,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                bounds.right - bounds.left,
-                bounds.bottom - bounds.top,
-                null_mut(),
-                null_mut(),
-                instance,
-                null(),
-            )
-        };
-        if hwnd.is_null() {
-            MessageBoxW(
-                null_mut(),
-                wide("Das Fenster konnte nicht geöffnet werden.\nCould not open the window.")
-                    .as_ptr(),
-                title.as_ptr(),
-                MB_OK | MB_ICONERROR,
-            );
-            return;
+        if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+            return null_mut();
         }
-        ShowWindow(hwnd, SW_SHOW);
-        let mut message = MSG::default();
-        while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
-            if IsDialogMessageW(hwnd, &message) == 0 {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-        }
+        let dpi = GetDpiForWindow(parent).max(96) as i32;
+        CreateWindowExW(
+            WS_EX_CONTROLPARENT,
+            name.as_ptr(),
+            null(),
+            WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            0,
+            0,
+            PANEL_WIDTH * dpi / 96,
+            PANEL_HEIGHT * dpi / 96,
+            parent,
+            null_mut(),
+            instance,
+            language as *const _,
+        )
     }
 }

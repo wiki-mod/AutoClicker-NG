@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct Playback {
     actions: Vec<Action>,
     index: usize,
-    remaining: u32,
+    remaining: Option<u32>,
     due: Instant,
 }
 
@@ -19,26 +19,32 @@ pub(crate) enum AfterAction {
 }
 
 impl Playback {
-    pub(crate) fn new(actions: Vec<Action>, loops: NonZeroU32, now: Instant) -> Option<Self> {
+    pub(crate) fn new(
+        actions: Vec<Action>,
+        loops: Option<NonZeroU32>,
+        now: Instant,
+    ) -> Option<Self> {
         let due = now + Duration::from_millis(u64::from(actions.first()?.delay));
         Some(Self {
             actions,
             index: 0,
-            remaining: loops.get(),
+            remaining: loops.map(NonZeroU32::get),
             due,
         })
     }
 
     pub(crate) fn next(&mut self, now: Instant) -> Option<(Input, AfterAction)> {
-        if self.remaining == 0 || now < self.due {
+        if self.remaining == Some(0) || now < self.due {
             return None;
         }
         let input = self.actions[self.index].input;
         self.index += 1;
         let after = if self.index == self.actions.len() {
-            self.remaining -= 1;
-            if self.remaining == 0 {
-                return Some((input, AfterAction::Finished));
+            if let Some(remaining) = &mut self.remaining {
+                *remaining -= 1;
+                if *remaining == 0 {
+                    return Some((input, AfterAction::Finished));
+                }
             }
             self.index = 0;
             AfterAction::NextLoop
@@ -78,7 +84,7 @@ mod tests {
                     input: release,
                 },
             ],
-            NonZeroU32::new(2).unwrap(),
+            NonZeroU32::new(2),
             now,
         )
         .unwrap();
@@ -97,5 +103,18 @@ mod tests {
             Some((release, AfterAction::Finished))
         );
         assert_eq!(playback.next(at(61)), None);
+    }
+    #[test]
+    fn repeats_without_counting_down_when_endless_is_enabled() {
+        let now = Instant::now();
+        let input = Input::Mouse {
+            x: 12,
+            y: 34,
+            action: crate::actions::MouseAction::Move,
+        };
+        let mut playback = Playback::new(vec![Action { delay: 0, input }], None, now).unwrap();
+        for _ in 0..10 {
+            assert_eq!(playback.next(now), Some((input, AfterAction::NextLoop)));
+        }
     }
 }
